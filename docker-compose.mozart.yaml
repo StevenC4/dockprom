@@ -226,6 +226,10 @@ services:
         # coupled to schedules in other repos, and retiring a job means editing BOTH in the
         # same breath. A deletion needs that discipline as much as a cadence change does.
         garmin-analytics-ingest|7200|garmin-jobs
+        # The SparkyFitness reader, split out of garmin-analytics-ingest on 2026-12-22 (PHX-104). If
+        # sparkyfitness-net is pruned, `docker start` fails and Docker records exit code 128 on it, so
+        # OneShotJobFailing fires in ~15 minutes.
+        garmin-analytics-sparky-ingest|7200|garmin-jobs
         garmin-workout-progression|28800|garmin-jobs
         garmin-running-shoe-rotation|28800|garmin-jobs
         garmin-treadmill-calorie-correction|28800|garmin-jobs
