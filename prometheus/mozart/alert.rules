@@ -1122,7 +1122,7 @@ groups:
         # scalar, so `\\.` reaches PromQL verbatim; PromQL then unescapes the string literal to
         # `\.` for the regex engine. A single `\.` here is a PromQL parse error ("unknown escape
         # sequence"), which takes the whole rules file down, not just this rule.
-        expr: time() - node_textfile_mtime_seconds{file!~"(.*/)?(zfs-metrics|oneshot_jobs|nh22_extractor|nh22_cdbaby_reauth_reminder|sparky_activity_push|sparky_connector|sparky_connector_drill|mozart_backup|mozart_prune)\\.prom"} > 3600
+        expr: time() - node_textfile_mtime_seconds{file!~"(.*/)?(zfs-metrics|oneshot_jobs|nh22_extractor|nh22_cdbaby_reauth_reminder|sparky_activity_push|sparky_connector|sparky_connector_drill|nutrition_rollup|mozart_backup|mozart_prune)\\.prom"} > 3600
         for: 30m
         labels:
           severity: warning
@@ -1275,3 +1275,73 @@ groups:
           summary: "Fewer ZFS datasets under snapshot monitoring than earlier today"
           description: "{{ $value }} datasets now report snapshot age, fewer than the most seen in the last 24h. A dataset has left the sanoid policy or the collector stopped reporting it."
           runbook: "Compare `zfs_newest_snapshot_timestamp_seconds` with /etc/sanoid/sanoid.conf on mozart. If the removal was intentional, silence this for 24h."
+
+  # The MCP portal, probed end to end (PHX-32, mcp-probe/). Every MCP consumer depends on it, so it has
+  # its own service label and nothing here is about nutrition. `leg` is the host behind the tunnel.
+  - name: mcp-portal
+    rules:
+      - alert: McpPortalProbeFailed
+        # wan_up is measured by the same probe in the same round, against two hosts that are not
+        # Cloudflare's. Without it every ISP blip would page as an MCP outage. 10m at a 5m interval is
+        # at least two failures in a row; single 502s have been seen with everything healthy.
+        expr: |
+          mcp_portal_probe_success == 0
+          and on(instance, source)
+          mcp_portal_probe_wan_up == 1
+        for: 10m
+        labels:
+          severity: critical
+          service: mcp
+        annotations:
+          summary: "The MCP portal cannot reach {{ $labels.leg }} ({{ $labels.source }})"
+          description: "A read-only tool call through https://mcp.stevenc4.com/mcp to a server on {{ $labels.leg }} has failed for over 10 minutes while the internet is up. If both legs are failing, suspect Cloudflare or the probe's service token; if only one is, suspect that host's tunnel or its MCP server."
+          runbook: "`docker logs --tail 20 mcp-probe` gives the reason. HTTP 302, 401 or 403: the Access service token expired or its policy changed. HTTP 502 or 530 on one leg: cloudflared or the MCP server on that host."
+      - alert: McpPortalProbeBlind
+        expr: |
+          mcp_portal_probe_configured{source="live"} == 0
+          or
+          absent(mcp_portal_probe_configured{source="live"})
+        for: 24h
+        labels:
+          severity: warning
+          service: mcp
+        annotations:
+          summary: "The MCP portal probe is not probing"
+          description: "The probe has no credential or is not publishing, so a portal outage would go unnoticed. The rollup check uses the same credential and is blind too."
+          runbook: "`docker logs --tail 20 mcp-probe`. The credential is a Cloudflare Access service token; mcp-probe/README.md says how to create it and where it goes."
+
+  # The Nightly Nutrition Rollup (PHX-33, Requirement 15): a Claude Cowork task on dalza, 01:15
+  # America/Denver, that nothing on mozart can see. mcp-probe's `rollup` mode reads its output, the
+  # weekly note, through the portal. Its own service label, so it has its own route.
+  - name: nutrition-rollup
+    rules:
+      - alert: NutritionRollupMissed
+        # 3h after the day ended is 03:00, well past a 01:15 run. The clock is the oldest missing day's,
+        # so this also holds after the task recovers, until the gap behind it is repaired.
+        # Gated on a fresh read: with the portal down this would otherwise judge a frozen value.
+        expr: |
+          time() - nutrition_rollup_oldest_missing_day_end_timestamp_seconds > 10800
+          and on(instance, source)
+          time() - nutrition_rollup_check_last_success_timestamp_seconds < 3600
+        for: 10m
+        labels:
+          severity: warning
+          service: nutrition-rollup
+        annotations:
+          summary: "The nightly nutrition rollup has left a day unwritten ({{ $labels.source }})"
+          description: "At least one finished day of this week or last has no entry under Daily Results in the weekly note, more than 3 hours after it ended. The running tally is built from those entries, so it is short by those days."
+          runbook: "`docker logs --tail 5 nutrition-rollup-check` names the days. Check the 'Nightly Nutrition Rollup' task in Claude Cowork on dalza. Any food-logger session repairs every missing day (Step 0, Gap repair)."
+      - alert: NutritionRollupCheckBlind
+        # Inhibited by the portal's own two alerts (alertmanager/config.yml), which name the cause.
+        expr: |
+          time() - nutrition_rollup_check_last_success_timestamp_seconds{source="live"} > 21600
+          or
+          absent(nutrition_rollup_check_last_success_timestamp_seconds{source="live"})
+        for: 24h
+        labels:
+          severity: warning
+          service: nutrition-rollup
+        annotations:
+          summary: "The nutrition rollup check cannot read the weekly note"
+          description: "The weekly note has not been read for over a day although the portal probe is healthy, so a missed nightly rollup would go unnoticed."
+          runbook: "`docker logs --tail 20 nutrition-rollup-check`. A renamed note folder or heading looks like this."

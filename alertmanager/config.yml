@@ -98,6 +98,18 @@ route:
           - service=~"garmin-jobs|sparkyfitness"
         receiver: 'garmin-slack'
 
+      # The MCP portal (PHX-32) and the nightly nutrition rollup (PHX-33). Separate routes on purpose:
+      # every MCP consumer depends on the portal, and the rollup is the one unattended job whose
+      # failure nothing else shows. Neither should share garmin-jobs' volume or be muted with it. The
+      # receiver is only "email, then Slack through alert-ack"; its name is historical.
+      - matchers:
+          - service="mcp"
+        receiver: 'garmin-slack'
+        group_by: ['alertname', 'hostname', 'source']
+      - matchers:
+          - service="nutrition-rollup"
+        receiver: 'garmin-slack'
+
       # NightHawk22 extractor: auth breakage -> email AND Slack; everything else
       # (data staleness, run errors) -> Slack.
       #
@@ -346,6 +358,13 @@ inhibit_rules:
     target_matchers:
       - alertname=~"SparkyConnector(ActivityMissing|SyncStale)"
     equal: ['hostname', 'source']
+
+  # The rollup check reads through the portal, so a portal fault explains a blind check. No `equal`:
+  # an alert from absent() carries no hostname.
+  - source_matchers:
+      - alertname=~"McpPortalProbe(Failed|Blind)"
+    target_matchers:
+      - alertname="NutritionRollupCheckBlind"
 
   # The nh22 scheduler also explains stale nh22 extractor signals.
   #
