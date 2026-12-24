@@ -855,3 +855,89 @@ tests:
       - eval_time: 100m
         alertname: ZfsSnapshotDatasetsDropped
         exp_alerts: []
+
+  # mozart-backup: a push flow and a check flow share metric names, so each pair of rules must
+  # ignore the other kind. Stamps are negative so the ages are large without simulating weeks.
+  # At 1h: the push is 1h old, the check 35d + 1h old and its last run failed.
+  - interval: 1m
+    name: restic check over 35 days old and failing - only the two check rules fire
+    input_series:
+      - series: 'mozart_backup_last_success_timestamp_seconds{flow="db_offsite"}'
+        values: '0x60'
+      - series: 'mozart_backup_last_success_timestamp_seconds{flow="db_offsite_check"}'
+        values: '-3024000x60'
+      - series: 'mozart_backup_last_exit_code{flow="db_offsite"}'
+        values: '0x60'
+      - series: 'mozart_backup_last_exit_code{flow="db_offsite_check"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: MozartBackupStale
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: MozartBackupFailing
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: MozartBackupCheckStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: mozart-backup
+              flow: db_offsite_check
+            exp_annotations:
+              summary: "No successful restic check for db_offsite_check in over 35 days"
+              description: "The monthly run-restic-check job (ofelia-dockprom, 04:00 UTC on the 1st) is failing or not running."
+              runbook: "`docker logs ofelia-dockprom | grep run-restic-check`, then `docker exec mozart-backup /scripts/restic-check.sh` by hand. See ~/src/mozart-backup/README.md."
+      - eval_time: 1h
+        alertname: MozartBackupCheckFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: mozart-backup
+              flow: db_offsite_check
+            exp_annotations:
+              summary: "Monthly restic check db_offsite_check failed (exit 1)"
+              description: "restic-check.sh did not pass for this repository. Either it is damaged or it could not be reached. Do not rely on it for a restore until a check passes."
+              runbook: "`docker exec mozart-backup /scripts/restic-check.sh` by hand and read the error. A pass clears this. See ~/src/mozart-backup/README.md."
+
+  # At 1h: the push is 31h old and failing; the check is 34d old, which is normal for a monthly job.
+  - interval: 1m
+    name: push stale and failing, check 34 days old and fine - only the two push rules fire
+    input_series:
+      - series: 'mozart_backup_last_success_timestamp_seconds{flow="db_offsite"}'
+        values: '-108000x60'
+      - series: 'mozart_backup_last_success_timestamp_seconds{flow="db_offsite_check"}'
+        values: '-2934000x60'
+      - series: 'mozart_backup_last_exit_code{flow="db_offsite"}'
+        values: '1x60'
+      - series: 'mozart_backup_last_exit_code{flow="db_offsite_check"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: MozartBackupCheckStale
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: MozartBackupCheckFailed
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: MozartBackupStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: mozart-backup
+              flow: db_offsite
+            exp_annotations:
+              summary: "Backup flow db_offsite has not succeeded in over 30h"
+              description: "mozart_backup_last_success_timestamp_seconds{flow=\"db_offsite\"} is 1d 7h 0m 0s old. The nightly restic push is failing or not being scheduled (db_offsite = R2, dalza = the Mac mini)."
+              runbook: "`docker logs ofelia-dockprom | grep mozart-backup`, then `docker exec mozart-backup /scripts/backup.sh` by hand. See ~/src/mozart-backup/README.md."
+      - eval_time: 1h
+        alertname: MozartBackupFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: mozart-backup
+              flow: db_offsite
+            exp_annotations:
+              summary: "Backup flow db_offsite last run exited 1"
+              description: "The last run of backup.sh failed. MozartBackupStale follows once the last success is 30h old."
+              runbook: "`docker exec mozart-backup /scripts/backup.sh` by hand and read the error. See ~/src/mozart-backup/README.md."
