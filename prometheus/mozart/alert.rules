@@ -1035,7 +1035,7 @@ groups:
           service: mozart-backup
         annotations:
           summary: "Backup flow {{ $labels.flow }} has not succeeded in over 30h"
-          description: "mozart_backup_last_success_timestamp_seconds{flow=\"{{ $labels.flow }}\"} is {{ $value | humanizeDuration }} old. The nightly restic push is failing or not being scheduled (db_offsite = R2)."
+          description: "mozart_backup_last_success_timestamp_seconds{flow=\"{{ $labels.flow }}\"} is {{ $value | humanizeDuration }} old. The nightly restic push is failing or not being scheduled (db_offsite = R2, dalza = the Mac mini)."
           runbook: "`docker logs ofelia-dockprom | grep mozart-backup`, then `docker exec mozart-backup /scripts/backup.sh` by hand. See ~/src/mozart-backup/README.md."
 
       - alert: MozartBackupFailing
@@ -1078,6 +1078,8 @@ groups:
         expr: |
           absent(mozart_backup_last_success_timestamp_seconds{flow="db_offsite"})
           or absent(mozart_backup_last_success_timestamp_seconds{flow="db_offsite_check"})
+          or absent(mozart_backup_last_success_timestamp_seconds{flow="dalza"})
+          or absent(mozart_backup_last_success_timestamp_seconds{flow="dalza_check"})
         for: 30h
         labels:
           severity: warning

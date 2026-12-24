@@ -928,7 +928,7 @@ tests:
               flow: db_offsite
             exp_annotations:
               summary: "Backup flow db_offsite has not succeeded in over 30h"
-              description: "mozart_backup_last_success_timestamp_seconds{flow=\"db_offsite\"} is 1d 7h 0m 0s old. The nightly restic push is failing or not being scheduled (db_offsite = R2)."
+              description: "mozart_backup_last_success_timestamp_seconds{flow=\"db_offsite\"} is 1d 7h 0m 0s old. The nightly restic push is failing or not being scheduled (db_offsite = R2, dalza = the Mac mini)."
               runbook: "`docker logs ofelia-dockprom | grep mozart-backup`, then `docker exec mozart-backup /scripts/backup.sh` by hand. See ~/src/mozart-backup/README.md."
       - eval_time: 1h
         alertname: MozartBackupFailing
