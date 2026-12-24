@@ -986,6 +986,69 @@ groups:
           summary: "SparkyFitness activity pusher has never landed a single write"
           description: "The pusher is writing its heartbeat and may well be reporting successful cycles, but it has never once landed a write in SparkyFitness. Expect `pusher.push: false` in config.yaml -- the daemon running fully but deliberately disarmed -- or a write path that has failed since the first cycle."
           runbook: "Check `pusher.push` in ~/src/garmin-jobs/config.yaml first; `make pusher-logs` says `withheld, pusher.push is false` on every cycle when that is it, and arming needs `docker compose restart pusher`. Otherwise `make pusher-dry` prints what it would send and whether the key is configured."
+      # --- SparkyFitness's Garmin CONNECTOR (PHX-31, Requirement 8) ------------------------------
+      #
+      # The connector (container sparkyfitness-garmin) is what brings activities, sleep and weight into
+      # SparkyFitness. It can stop delivering while its container stays up, and the activity pusher
+      # hides that by keeping the calorie figures fresh. garmin-jobs' `connector-check` one-shot compares
+      # Garmin's rows with SparkyFitness's at :18 and :48 and writes sparky_connector.prom; nothing the
+      # pusher writes is part of it.
+      #
+      # `source` is "live" for the real check. `connector-check --drill` writes a second file under
+      # source="drill", which fires these same rules without touching the connector.
+      #
+      # SparkyConnectorDown inhibits the two warnings (alertmanager/config.yml), so an outage that gets
+      # worse does not page twice for one fault.
+      - alert: SparkyConnectorActivityMissing
+        # 3h: the connector syncs hourly on the hour, so a healthy one has had at least two tries.
+        expr: time() - sparky_connector_oldest_missing_activity_timestamp_seconds > 10800
+        for: 10m
+        labels:
+          severity: warning
+          service: garmin-jobs
+        annotations:
+          summary: "A Garmin activity has not reached SparkyFitness in over 3 hours ({{ $labels.source }})"
+          description: "Garmin has had an activity for more than 3 hours that SparkyFitness does not. The connector syncs hourly, so it has missed at least two runs. Calorie figures can still look right, because the pusher writes those itself."
+          runbook: "`docker logs --since 6h sparkyfitness-garmin`, then a manual sync in SparkyFitness (Settings, Integrations, Garmin). `docker start -a garmin-sparky-connector-check` re-checks at once and names the missing ids."
+      - alert: SparkyConnectorSyncStale
+        # Covers rest days, when there is no activity to be missing. The connector rewrites the last few
+        # days' activity and sleep rows on every hourly run, so the newest write is its heartbeat.
+        expr: time() - sparky_connector_last_activity_sync_timestamp_seconds > 21600
+        for: 10m
+        labels:
+          severity: warning
+          service: garmin-jobs
+        annotations:
+          summary: "SparkyFitness's Garmin connector has written nothing in over 6 hours ({{ $labels.source }})"
+          description: "The connector normally rewrites recent activity and sleep rows every hour, and has not for more than 6 hours. Nothing is known to be missing yet."
+          runbook: "`docker logs --since 8h sparkyfitness-garmin`. An expired Garmin login needs the integration re-linked in SparkyFitness (Settings, Integrations, Garmin)."
+      - alert: SparkyConnectorDown
+        expr: |
+          (time() - sparky_connector_oldest_missing_activity_timestamp_seconds > 43200)
+          or
+          (sparky_connector_missing_checkin_domains >= 2)
+        for: 10m
+        labels:
+          severity: critical
+          service: garmin-jobs
+        annotations:
+          summary: "SparkyFitness's Garmin connector is not delivering ({{ $labels.source }})"
+          description: "Either a Garmin activity has been missing from SparkyFitness for more than 12 hours, or both sleep and weight are missing. The connector re-reads only the last few days, so a longer outage leaves a permanent gap."
+          runbook: "`docker logs --since 24h sparkyfitness-garmin`; re-link Garmin in SparkyFitness (Settings, Integrations) if the login expired, then run a manual sync, which covers 7 days. `docker start -a garmin-sparky-connector-check` re-checks at once."
+      - alert: SparkyConnectorCheckStale
+        # The check writes nothing when it fails, so the three rules above would keep judging old values.
+        expr: |
+          (time() - sparky_connector_check_last_success_timestamp_seconds > 7200)
+          or
+          absent(sparky_connector_check_last_success_timestamp_seconds{source="live"})
+        for: 10m
+        labels:
+          severity: warning
+          service: garmin-jobs
+        annotations:
+          summary: "The SparkyFitness connector check has not completed in over 2 hours ({{ $labels.source }})"
+          description: "garmin-sparky-connector-check runs twice an hour and has not finished cleanly, so a dead connector would go unnoticed."
+          runbook: "`docker logs garmin-sparky-connector-check`; it needs both the garmin-analytics database and SparkyFitness to answer. `docker start -a garmin-sparky-connector-check` retries."
       # --- Garmin DEVICE sync age (garmin-jobs) -------------------------------------------------
       #
       # Names the cause the pusher alerts above can only blame on the write path. 2026-10-11..14 the
@@ -1059,7 +1122,7 @@ groups:
         # scalar, so `\\.` reaches PromQL verbatim; PromQL then unescapes the string literal to
         # `\.` for the regex engine. A single `\.` here is a PromQL parse error ("unknown escape
         # sequence"), which takes the whole rules file down, not just this rule.
-        expr: time() - node_textfile_mtime_seconds{file!~"(.*/)?(zfs-metrics|oneshot_jobs|nh22_extractor|nh22_cdbaby_reauth_reminder|sparky_activity_push|mozart_backup|mozart_prune)\\.prom"} > 3600
+        expr: time() - node_textfile_mtime_seconds{file!~"(.*/)?(zfs-metrics|oneshot_jobs|nh22_extractor|nh22_cdbaby_reauth_reminder|sparky_activity_push|sparky_connector|sparky_connector_drill|mozart_backup|mozart_prune)\\.prom"} > 3600
         for: 30m
         labels:
           severity: warning
