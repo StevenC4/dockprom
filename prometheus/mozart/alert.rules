@@ -636,12 +636,13 @@ groups:
       # a subsequent run succeeds — which is the intent: a job failing every hour should not
       # resolve itself between attempts.
       #
-      # Exit 3 of the Sparky ingest and exit 4 of the Garmin ingest have their own rules, directly
-      # below: in both, the run itself succeeded.
+      # Exits 3 and 5 of the Sparky ingest and exit 4 of the Garmin ingest have their own rules,
+      # directly below: in all three, the data itself landed.
       - alert: OneShotJobFailing
         expr: |
           oneshot_job_last_exit_code != 0
           unless oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest"} == 3
+          unless oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest"} == 5
           unless oneshot_job_last_exit_code{container="garmin-analytics-ingest"} == 4
         for: 15m
         labels:
@@ -681,6 +682,19 @@ groups:
           summary: "A past day's calorie target changed"
           description: "SparkyFitness now gives a different target for one or more days that are already over, so a plan or goal was re-dated or edited. Reports and scorecards for those days have changed. Ingest itself is working. This clears 24 hours after the last change."
           runbook: "In ~/src/garmin-analytics, `make psql`, then: SELECT day, detected_at, old_value, new_value FROM public.phase_target_change ORDER BY detected_at DESC; If the change was intended, do nothing. If not, correct the plan's dates in SparkyFitness."
+
+      # PHX-125. The Sparky ingest landed its data, but the tripwire behind the rule above could not run
+      # (EXIT_TRIPWIRE_FAILED in garmin-analytics' targets.py; change both together). Without this rule
+      # the protection would switch off silently. max_over_time for the same reason as above.
+      - alert: PhaseTargetTripwireFailed
+        expr: max_over_time(oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest"}[5m]) == 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The check for changed past-day calorie targets is broken"
+          description: "The Sparky ingest landed its data, but its check for changed past-day targets failed with a database error, so a re-dated plan would go unnoticed. PhaseTargetPastDayChanged cannot fire until this is fixed. This clears after one run in which the check works."
+          runbook: "`docker logs --tail 5 garmin-analytics-sparky-ingest` shows the error. The usual cause is a missing or renamed table or column after a migration: compare the queries in ~/src/garmin-analytics/ingester/garmin_analytics/targets.py with mart.phase_target_daily, public.phase_target_capture and public.phase_target_change."
 
       # Who watches this watcher. The exporter self-loops rather than running under ofelia, so
       # its own death has to be caught by the freshness of the file it writes.

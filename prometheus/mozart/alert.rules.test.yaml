@@ -152,6 +152,43 @@ tests:
               runbook: "`docker logs hopper-gmail` for the failure, and ./logs/ofelia in the owning repo for the saved report."
 
   # ---------------------------------------------------------------------------
+  # PhaseTargetTripwireFailed (PHX-125): exit 5 of the Sparky ingest. Holds across runs in progress
+  # (the `0` samples), is neither of the other two alerts, and one good run clears it.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: sparky ingest exits 5 - only PhaseTargetTripwireFailed fires, holds across runs, clears on a good run
+    input_series:
+      - series: 'oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest",service="garmin-jobs"}'
+        values: '5x28 0 5x28 0 5x5 0x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PhaseTargetTripwireFailed
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: PhaseTargetTripwireFailed
+        exp_alerts: &tripwire_failed_alert
+          - exp_labels:
+              severity: warning
+              container: garmin-analytics-sparky-ingest
+              service: garmin-jobs
+            exp_annotations:
+              summary: "The check for changed past-day calorie targets is broken"
+              description: "The Sparky ingest landed its data, but its check for changed past-day targets failed with a database error, so a re-dated plan would go unnoticed. PhaseTargetPastDayChanged cannot fire until this is fixed. This clears after one run in which the check works."
+              runbook: "`docker logs --tail 5 garmin-analytics-sparky-ingest` shows the error. The usual cause is a missing or renamed table or column after a migration: compare the queries in ~/src/garmin-analytics/ingester/garmin_analytics/targets.py with mart.phase_target_daily, public.phase_target_capture and public.phase_target_change."
+      - eval_time: 59m
+        alertname: PhaseTargetTripwireFailed
+        exp_alerts: *tripwire_failed_alert
+      - eval_time: 55m
+        alertname: OneShotJobFailing
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: PhaseTargetPastDayChanged
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PhaseTargetTripwireFailed
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
   # GarminEndpointFailing (PHX-106): exit 4 of the Garmin ingest. The `0 0` samples are a run in
   # progress. One good run (exit 0 that stays) clears it.
   # ---------------------------------------------------------------------------
