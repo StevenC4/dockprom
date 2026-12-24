@@ -17,20 +17,26 @@ Both use a Cloudflare Access **service token**. To create one:
 
 1. Zero Trust, Access controls, Service credentials, Service Tokens: create `mcp-probe`. Copy both values;
    the secret is shown once.
-2. Add a policy with action **Service Auth** that includes this token to the Access application of the
-   **portal**, and to those of the **UniFi Network** and **Obsidian Personal** MCP servers. The portal
-   passes the token on, so a server without the policy refuses the call.
-3. On mozart, from the root of this repo, run this and paste the values when asked:
+2. Create one Access policy with action **Service Auth** that includes this token. Not Allow: that needs a
+   user login, and the portal answers `HTTP 401`. Attach it to three Access applications: the portal
+   (`mcp.stevenc4.com`), `unifi-network-mcp` and `obsidian-personal-mcp`. The applications named after
+   those servers' own hostnames do not need it.
+3. In the portal's settings, "Require user auth" must be off for those two servers. Cloudflare hides a
+   server from service tokens while it is on.
+4. On mozart, from the root of this repo, run this and paste the values when asked:
 
    ```bash
-   read -rp 'Client ID: ' id; read -rsp 'Client Secret: ' secret; echo
-   (umask 077; printf 'MCP_PORTAL_CLIENT_ID=%s\nMCP_PORTAL_CLIENT_SECRET=%s\n' "$id" "$secret" > env/mcp-probe.env)
-   unset id secret; make up
+   bash -c 'read -rp "Client ID: " id; read -rsp "Client Secret: " secret; echo; umask 077; printf "MCP_PORTAL_CLIENT_ID=%s\nMCP_PORTAL_CLIENT_SECRET=%s\n" "$id" "$secret" > env/mcp-probe.env'
+   ```
+
+   ```bash
+   docker compose -f docker-compose.base.yaml -f docker-compose.mozart.yaml up -d --no-deps mcp-probe nutrition-rollup-check
    ```
 
 `docker logs --tail 5 mcp-probe` then shows `portal: mozart ok` and `portal: dalza ok`.
 
-The token expires (one year by default). The probe then fails on both legs with `HTTP 302` or `HTTP 403`.
+`HTTP 401` on both legs means the portal did not accept the token: a wrong value, an expired token (one
+year by default), or a policy that is missing or not Service Auth. The reply is the same for all of them.
 
 ## Tests and drills
 

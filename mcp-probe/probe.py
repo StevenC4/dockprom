@@ -128,16 +128,17 @@ class Portal:
             return reply.get("result") or {}
         raise PortalError(f"{method}: no reply in the response")
 
-    def tool(self, server: str, tool: str, arguments: dict) -> list[str]:
+    def tool(self, server: str, tool: str, arguments: dict, pick: str = "r") -> list[str]:
         """Call one upstream tool and return the text it sent back.
 
         The portal may hide upstream tools behind a "code mode" tool that runs a script. Then the same
-        call is made from inside one.
+        call is made from inside one, and `pick` is the JavaScript that reduces its result `r`. The
+        portal cuts long replies short, so a caller expecting one must reduce it there.
         """
         if self.code_mode:
             name = re.sub(r"\W", "_", f"{server}_{tool}")
-            code = ("/* @codemode unwrap-mcp-results */ async () => "
-                    f"await codemode.{name}({json.dumps(arguments)})")
+            code = ("/* @codemode unwrap-mcp-results */ async () => { "
+                    f"const r = await codemode.{name}({json.dumps(arguments)}); return {pick}; }}")
             result = self._call("tools/call", {"name": self.code_mode, "arguments": {"code": code}})
         else:
             result = self._call("tools/call", {"name": f"{server}_{tool}", "arguments": arguments})
@@ -146,6 +147,8 @@ class Portal:
             raise PortalError(f"{server}_{tool}: {' '.join(texts)[:200]}")
         if not any(texts):
             raise PortalError(f"{server}_{tool}: empty result")
+        if any("--- TRUNCATED ---" in t[-300:] for t in texts):
+            raise PortalError(f"{server}_{tool}: the portal cut the reply short")
         return texts
 
 
@@ -281,13 +284,17 @@ def _strings(value) -> list[str]:
     return [s for item in value for s in _strings(item)] if isinstance(value, list) else []
 
 
+# A real weekly note is longer than the portal will return, and only its headings matter here.
+HEADINGS = r'r.content.split("\n").filter(l => l.startsWith("#")).join("\n")'
+
+
 def read_note(portal: Portal, name: str) -> str:
-    """A weekly note's text, or "" if there is no such note."""
+    """A weekly note's headings (or its whole text), or "" if there is no such note."""
     path = f"Nutrition/Weekly/{name}.md"
     try:
-        texts = portal.tool("obsidian-personal-mcp", "vault_read", {"path": path})
+        texts = portal.tool("obsidian-personal-mcp", "vault_read", {"path": path}, HEADINGS)
     except PortalError as exc:
-        if "not found" in str(exc).lower():
+        if "file not found" in str(exc).lower():     # not "tool not found", which is a portal fault
             return ""
         raise
     strings = [s for text in texts for s in _strings(text)]
