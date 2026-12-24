@@ -168,6 +168,25 @@ def test_an_unreadable_vault_is_not_a_missed_rollup(monkeypatch):
     assert probe.check_rollup({}) is None
 
 
+def test_a_reply_the_portal_cut_short_is_not_judged(monkeypatch):
+    """Real notes are longer than the portal returns. Judging a cut one would invent missing days."""
+    cut = "## Daily Results\n### 2026-12-20\n\n--- TRUNCATED ---\nResponse was ~24,847 tokens."
+    monkeypatch.setattr(probe, "URL", Fake({"obsidian-personal-mcp_vault_read": cut}).url)
+    assert probe.check_rollup({}) is None
+
+
+def test_only_headings_are_requested_from_the_portal():
+    fake = Fake(_notes({"2026-12-20": ["2026-12-20"]}))
+    probe.read_note(probe.Portal(fake.url, ("id", "x")), "2026-12-20")
+    code = fake.requests[-1][0]["params"]["arguments"]["code"]
+    assert 'split("\\n").filter(l => l.startsWith("#"))' in code
+
+
+def test_a_missing_tool_is_not_a_missing_note(monkeypatch):
+    monkeypatch.setattr(probe, "URL", Fake({"obsidian-personal-mcp_vault_read": RuntimeError("Tool not found")}).url)
+    assert probe.check_rollup({}) is None
+
+
 def test_metrics_file_is_written_whole(monkeypatch, tmp_path):
     monkeypatch.setattr(probe, "URL", Fake(GOOD).url)
     monkeypatch.setattr(probe, "OUT_DIR", str(tmp_path))

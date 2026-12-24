@@ -1330,3 +1330,21 @@ tests:
         values: '0x400'
     alert_rule_test:
       - {eval_time: 5h, alertname: NutritionRollupMissed, exp_alerts: []}
+
+  - interval: 4m
+    name: rollup check blind - fires a day after the notes were last readable, clears on the next read
+    input_series:
+      # Reads succeed for the first 4h, then stop until 40h.
+      - series: 'nutrition_rollup_check_last_success_timestamp_seconds{instance="m",service="nutrition-rollup",source="live"}'
+        values: '0+240x60 14400x538 144000+240x60'
+    alert_rule_test:
+      - {eval_time: 30h, alertname: NutritionRollupCheckBlind, exp_alerts: []}
+      - eval_time: 36h
+        alertname: NutritionRollupCheckBlind
+        exp_alerts:
+          - exp_labels: {severity: warning, service: nutrition-rollup, source: live, instance: m}
+            exp_annotations:
+              summary: "The nutrition rollup check cannot read the weekly note"
+              description: "The weekly note has not been read for over a day although the portal probe is healthy, so a missed nightly rollup would go unnoticed."
+              runbook: "`docker logs --tail 20 nutrition-rollup-check`. A renamed note folder or heading looks like this."
+      - {eval_time: 41h, alertname: NutritionRollupCheckBlind, exp_alerts: []}
