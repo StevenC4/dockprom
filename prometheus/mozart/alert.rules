@@ -1022,40 +1022,69 @@ groups:
   # container is a long-lived `sleep infinity` that Ofelia job-execs into, so FinishedAt never
   # advances and OneShotJobNeverRan would fire permanently. The job reports for itself instead.
   # 108000s (30h) = the 24h cadence plus slack for a slow run or a DST shift.
-  # `flow` is kept so PHX-102 can add vault/dalza under the same rules.
+  # `flow` names one job against one restic repository, so each fails and ages on its own.
+  # A flow ending in _check is that repository's monthly `restic check` (PHX-121): same metrics,
+  # its own two rules, because 30h is meaningless for a job that runs on the 1st.
   - name: mozart-backup
     rules:
       - alert: MozartBackupStale
-        expr: time() - mozart_backup_last_success_timestamp_seconds > 108000
+        expr: time() - mozart_backup_last_success_timestamp_seconds{flow!~".*_check"} > 108000
         for: 15m
         labels:
           severity: warning
           service: mozart-backup
         annotations:
-          summary: "Offsite backup flow {{ $labels.flow }} has not succeeded in over 30h"
-          description: "mozart_backup_last_success_timestamp_seconds{flow=\"{{ $labels.flow }}\"} is {{ $value | humanizeDuration }} old. The nightly restic push to R2 is failing or not being scheduled."
+          summary: "Backup flow {{ $labels.flow }} has not succeeded in over 30h"
+          description: "mozart_backup_last_success_timestamp_seconds{flow=\"{{ $labels.flow }}\"} is {{ $value | humanizeDuration }} old. The nightly restic push is failing or not being scheduled (db_offsite = R2)."
           runbook: "`docker logs ofelia-dockprom | grep mozart-backup`, then `docker exec mozart-backup /scripts/backup.sh` by hand. See ~/src/mozart-backup/README.md."
 
       - alert: MozartBackupFailing
-        expr: mozart_backup_last_exit_code != 0
+        expr: mozart_backup_last_exit_code{flow!~".*_check"} != 0
         for: 15m
         labels:
           severity: warning
           service: mozart-backup
         annotations:
-          summary: "Offsite backup flow {{ $labels.flow }} last run exited {{ $value }}"
+          summary: "Backup flow {{ $labels.flow }} last run exited {{ $value }}"
           description: "The last run of backup.sh failed. MozartBackupStale follows once the last success is 30h old."
           runbook: "`docker exec mozart-backup /scripts/backup.sh` by hand and read the error. See ~/src/mozart-backup/README.md."
 
+      # The repository itself is damaged or unreachable. Without this a corrupt repository is only
+      # found during a restore.
+      - alert: MozartBackupCheckFailed
+        expr: mozart_backup_last_exit_code{flow=~".*_check"} != 0
+        for: 15m
+        labels:
+          severity: warning
+          service: mozart-backup
+        annotations:
+          summary: "Monthly restic check {{ $labels.flow }} failed (exit {{ $value }})"
+          description: "restic-check.sh did not pass for this repository. Either it is damaged or it could not be reached. Do not rely on it for a restore until a check passes."
+          runbook: "`docker exec mozart-backup /scripts/restic-check.sh` by hand and read the error. A pass clears this. See ~/src/mozart-backup/README.md."
+
+      # 3024000s = 35 days: the longest month plus four days of slack. 0 (never checked) fires too.
+      - alert: MozartBackupCheckStale
+        expr: time() - mozart_backup_last_success_timestamp_seconds{flow=~".*_check"} > 3024000
+        for: 15m
+        labels:
+          severity: warning
+          service: mozart-backup
+        annotations:
+          summary: "No successful restic check for {{ $labels.flow }} in over 35 days"
+          description: "The monthly run-restic-check job (ofelia-dockprom, 04:00 UTC on the 1st) is failing or not running."
+          runbook: "`docker logs ofelia-dockprom | grep run-restic-check`, then `docker exec mozart-backup /scripts/restic-check.sh` by hand. See ~/src/mozart-backup/README.md."
+
       - alert: MozartBackupMetricsMissing
-        expr: absent(mozart_backup_last_success_timestamp_seconds{flow="db_offsite"})
+        expr: |
+          absent(mozart_backup_last_success_timestamp_seconds{flow="db_offsite"})
+          or absent(mozart_backup_last_success_timestamp_seconds{flow="db_offsite_check"})
         for: 30h
         labels:
           severity: warning
           service: mozart-backup
         annotations:
-          summary: "No mozart_backup metrics at all"
-          description: "mozart_backup.prom has never been written, is unparseable, or was deleted. MozartBackupStale is blind in this state."
+          summary: "No mozart_backup metrics for flow {{ $labels.flow }}"
+          description: "mozart_backup.prom has never been written, is unparseable, was deleted, or no longer reports this flow. The other MozartBackup rules are blind to it in this state."
 
   # ZFS snapshot policy (Phoenix Runbook 1, PHX-18). sanoid runs from a host systemd timer, not
   # from anything in this repo, so the snapshots themselves are the only evidence it is working.
