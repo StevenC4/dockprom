@@ -1059,7 +1059,7 @@ groups:
         # scalar, so `\\.` reaches PromQL verbatim; PromQL then unescapes the string literal to
         # `\.` for the regex engine. A single `\.` here is a PromQL parse error ("unknown escape
         # sequence"), which takes the whole rules file down, not just this rule.
-        expr: time() - node_textfile_mtime_seconds{file!~"(.*/)?(zfs-metrics|oneshot_jobs|nh22_extractor|nh22_cdbaby_reauth_reminder|sparky_activity_push|mozart_backup)\\.prom"} > 3600
+        expr: time() - node_textfile_mtime_seconds{file!~"(.*/)?(zfs-metrics|oneshot_jobs|nh22_extractor|nh22_cdbaby_reauth_reminder|sparky_activity_push|mozart_backup|mozart_prune)\\.prom"} > 3600
         for: 30m
         labels:
           severity: warning
@@ -1076,10 +1076,12 @@ groups:
   # `flow` names one job against one restic repository, so each fails and ages on its own.
   # A flow ending in _check is that repository's monthly `restic check` (PHX-121): same metrics,
   # its own two rules, because 30h is meaningless for a job that runs on the 1st.
+  # flow="dalza_prune" (PHX-122) is not run by mozart: mozart may only append to the dalza
+  # repository, so a launchd job on dalza prunes it and reports through dalza:9101.
   - name: mozart-backup
     rules:
       - alert: MozartBackupStale
-        expr: time() - mozart_backup_last_success_timestamp_seconds{flow!~".*_check"} > 108000
+        expr: time() - mozart_backup_last_success_timestamp_seconds{flow!~".*_check|dalza_prune"} > 108000
         for: 15m
         labels:
           severity: warning
@@ -1090,7 +1092,7 @@ groups:
           runbook: "`docker logs ofelia-dockprom | grep mozart-backup`, then `docker exec mozart-backup /scripts/backup.sh` by hand. See ~/src/mozart-backup/README.md."
 
       - alert: MozartBackupFailing
-        expr: mozart_backup_last_exit_code{flow!~".*_check"} != 0
+        expr: mozart_backup_last_exit_code{flow!~".*_check|dalza_prune"} != 0
         for: 15m
         labels:
           severity: warning
@@ -1125,19 +1127,45 @@ groups:
           description: "The monthly run-restic-check job (ofelia-dockprom, 04:00 UTC on the 1st) is failing or not running."
           runbook: "`docker logs ofelia-dockprom | grep run-restic-check`, then `docker exec mozart-backup /scripts/restic-check.sh` by hand. See ~/src/mozart-backup/README.md."
 
+      # 172800s = 48h: one missed daily run is harmless (nothing is lost, the repository only grows).
+      - alert: DalzaPruneStale
+        expr: time() - mozart_backup_last_success_timestamp_seconds{flow="dalza_prune"} > 172800
+        for: 15m
+        labels:
+          severity: warning
+          service: mozart-backup
+        annotations:
+          summary: "The dalza backup repository has not been pruned in over 2 days"
+          description: "The daily prune job on dalza (launchd live.carroll.mozart-prune, 05:30 local) is failing or not running. Backups still arrive; old snapshots are not removed and the repository is not checked."
+          runbook: "On dalza: `tail -50 /Library/Logs/mozart-prune.log`, then `launchctl print system/live.carroll.mozart-prune`. See ~/src/mozart-backup/README.md."
+
+      # Exit 3 is the job's own guard: it refuses when a run would remove more than 5 snapshots or
+      # when a snapshot is dated in the future. That can mean fake snapshots were pushed.
+      - alert: DalzaPruneFailing
+        expr: mozart_backup_last_exit_code{flow="dalza_prune"} != 0
+        for: 15m
+        labels:
+          severity: warning
+          service: mozart-backup
+        annotations:
+          summary: "The prune job on dalza exited {{ $value }}"
+          description: "Exit 3 means it refused to prune: too many removals at once, or a snapshot dated in the future. Look at the snapshots before forcing it, because fake snapshots from mozart would look like this. Any other code is a restic error."
+          runbook: "On dalza: `tail -50 /Library/Logs/mozart-prune.log`. See ~/src/mozart-backup/README.md."
+
       - alert: MozartBackupMetricsMissing
         expr: |
           absent(mozart_backup_last_success_timestamp_seconds{flow="db_offsite"})
           or absent(mozart_backup_last_success_timestamp_seconds{flow="db_offsite_check"})
           or absent(mozart_backup_last_success_timestamp_seconds{flow="dalza"})
           or absent(mozart_backup_last_success_timestamp_seconds{flow="dalza_check"})
+          or absent(mozart_backup_last_success_timestamp_seconds{flow="dalza_prune"})
         for: 30h
         labels:
           severity: warning
           service: mozart-backup
         annotations:
           summary: "No mozart_backup metrics for flow {{ $labels.flow }}"
-          description: "mozart_backup.prom has never been written, is unparseable, was deleted, or no longer reports this flow. The other MozartBackup rules are blind to it in this state."
+          description: "mozart_backup.prom (or mozart_prune.prom on dalza, for dalza_prune) has never been written, is unparseable, was deleted, or no longer reports this flow. The other MozartBackup rules are blind to it in this state."
 
   # ZFS snapshot policy (Phoenix Runbook 1, PHX-18). sanoid runs from a host systemd timer, not
   # from anything in this repo, so the snapshots themselves are the only evidence it is working.

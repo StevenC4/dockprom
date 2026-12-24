@@ -1104,3 +1104,50 @@ tests:
               summary: "Backup flow db_offsite last run exited 1"
               description: "The last run of backup.sh failed. MozartBackupStale follows once the last success is 30h old."
               runbook: "`docker exec mozart-backup /scripts/backup.sh` by hand and read the error. See ~/src/mozart-backup/README.md."
+
+  # dalza_prune has its own 48h budget. At 1h it is 47h old (over the push rule's 30h, so that rule
+  # must ignore it) and exited 3; at 3h it is 49h old.
+  - interval: 1m
+    name: dalza_prune uses its own two rules, not the push rules
+    input_series:
+      - series: 'mozart_backup_last_success_timestamp_seconds{flow="dalza_prune",hostname="dalza"}'
+        values: '-165600x200'
+      - series: 'mozart_backup_last_exit_code{flow="dalza_prune",hostname="dalza"}'
+        values: '3x200'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: MozartBackupStale
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: MozartBackupFailing
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: DalzaPruneStale
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: DalzaPruneFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: mozart-backup
+              flow: dalza_prune
+              hostname: dalza
+            exp_annotations:
+              summary: "The prune job on dalza exited 3"
+              description: "Exit 3 means it refused to prune: too many removals at once, or a snapshot dated in the future. Look at the snapshots before forcing it, because fake snapshots from mozart would look like this. Any other code is a restic error."
+              runbook: "On dalza: `tail -50 /Library/Logs/mozart-prune.log`. See ~/src/mozart-backup/README.md."
+      - eval_time: 3h
+        alertname: MozartBackupStale
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: DalzaPruneStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: mozart-backup
+              flow: dalza_prune
+              hostname: dalza
+            exp_annotations:
+              summary: "The dalza backup repository has not been pruned in over 2 days"
+              description: "The daily prune job on dalza (launchd live.carroll.mozart-prune, 05:30 local) is failing or not running. Backups still arrive; old snapshots are not removed and the repository is not checked."
+              runbook: "On dalza: `tail -50 /Library/Logs/mozart-prune.log`, then `launchctl print system/live.carroll.mozart-prune`. See ~/src/mozart-backup/README.md."
