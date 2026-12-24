@@ -49,6 +49,16 @@ scrape_configs:
           host: 192.168.205.50
           hostname: dalza
 
+  # dalza's prune of the mozart backup repository (PHX-122): one textfile, served by its own
+  # exporter so the host exporter above stays as it is. Installed from ~/src/mozart-backup/dalza.
+  - job_name: 'dalza-prune'
+    scrape_interval: 60s
+    static_configs:
+      - targets: ['dalza:9101']
+        labels:
+          host: 192.168.205.50
+          hostname: dalza
+
   - job_name: 'prometheus'
     scrape_interval: 15s
     static_configs:
