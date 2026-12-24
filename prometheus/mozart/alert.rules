@@ -635,8 +635,14 @@ groups:
       # Last completed run failed. The metric persists between runs, so this stays firing until
       # a subsequent run succeeds — which is the intent: a job failing every hour should not
       # resolve itself between attempts.
+      #
+      # Exit 3 of the Sparky ingest and exit 4 of the Garmin ingest have their own rules, directly
+      # below: in both, the run itself succeeded.
       - alert: OneShotJobFailing
-        expr: oneshot_job_last_exit_code != 0
+        expr: |
+          oneshot_job_last_exit_code != 0
+          unless oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest"} == 3
+          unless oneshot_job_last_exit_code{container="garmin-analytics-ingest"} == 4
         for: 15m
         labels:
           severity: warning
@@ -644,6 +650,37 @@ groups:
           summary: "Scheduled job {{ $labels.container }} exited {{ $value }}"
           description: "The last completed run of '{{ $labels.container }}' ({{ $labels.service }}) exited non-zero. It will keep firing until a run succeeds."
           runbook: "`docker logs {{ $labels.container }}` for the failure, and ./logs/ofelia in the owning repo for the saved report."
+
+      # PHX-106. One Garmin endpoint failing once is normal and stays quiet; the ingester exits 4
+      # only when the same one fails 3 runs in a row (EXIT_ENDPOINT_FAILING in garmin-analytics'
+      # ingest.py; change both together). max_over_time for the reason given on the rule below, and it
+      # matters more here: a Garmin run takes about a minute, so an exporter pass always lands on one.
+      - alert: GarminEndpointFailing
+        expr: max_over_time(oneshot_job_last_exit_code{container="garmin-analytics-ingest"}[5m]) == 4
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Garmin endpoint has failed 3 ingest runs in a row"
+          description: "The same Garmin endpoint has failed in 3 scheduled ingest runs in a row (about 1.5 hours). Everything else is still landing. This clears after one run in which that endpoint works."
+          runbook: "`docker logs --tail 5 garmin-analytics-ingest` names the endpoint. The error text is in the notes column of public.ingest_run (`make psql` in ~/src/garmin-analytics). A 429 is a rate limit and usually clears by itself; anything else suggests that Garmin changed the endpoint."
+
+      # PHX-109. The Sparky ingest succeeded, but the calorie/macro target of a day already in the
+      # past changed -- normally because a plan was re-dated or edited in SparkyFitness. The job
+      # exits 3 for 24 hours after a change (EXIT_PAST_DAY_CHANGED in garmin-analytics' targets.py;
+      # change both together), so this resolves by itself a day later.
+      #
+      # max_over_time, because Docker reports exit code 0 while the job is running and the job starts
+      # every 30 minutes: an exporter pass that lands on a run would otherwise resolve and re-send it.
+      - alert: PhaseTargetPastDayChanged
+        expr: max_over_time(oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest"}[5m]) == 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A past day's calorie target changed"
+          description: "SparkyFitness now gives a different target for one or more days that are already over, so a plan or goal was re-dated or edited. Reports and scorecards for those days have changed. Ingest itself is working. This clears 24 hours after the last change."
+          runbook: "In ~/src/garmin-analytics, `make psql`, then: SELECT day, detected_at, old_value, new_value FROM public.phase_target_change ORDER BY detected_at DESC; If the change was intended, do nothing. If not, correct the plan's dates in SparkyFitness."
 
       # Who watches this watcher. The exporter self-loops rather than running under ofelia, so
       # its own death has to be caught by the freshness of the file it writes.
