@@ -84,6 +84,74 @@ tests:
         exp_alerts: []
 
   # ---------------------------------------------------------------------------
+  # PhaseTargetPastDayChanged / OneShotJobFailing (PHX-109)
+  #
+  # The Sparky ingest exits 3 when a past day's target changed. That must raise its own alert and
+  # not the generic one. Exit 1 on the same container, and exit 3 on any other, stay generic.
+  # The `0` samples are exporter passes that landed while the job was running.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: sparky ingest exits 3 - only PhaseTargetPastDayChanged fires, and a run in progress does not reset it
+    input_series:
+      - series: 'oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest",service="garmin-jobs"}'
+        values: '3x28 0 3x28 0 3x5 0x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PhaseTargetPastDayChanged
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: PhaseTargetPastDayChanged
+        exp_alerts: &phase_target_alert
+          - exp_labels:
+              severity: warning
+              container: garmin-analytics-sparky-ingest
+              service: garmin-jobs
+            exp_annotations:
+              summary: "A past day's calorie target changed"
+              description: "SparkyFitness now gives a different target for one or more days that are already over, so a plan or goal was re-dated or edited. Reports and scorecards for those days have changed. Ingest itself is working. This clears 24 hours after the last change."
+              runbook: "In ~/src/garmin-analytics, `make psql`, then: SELECT day, detected_at, old_value, new_value FROM public.phase_target_change ORDER BY detected_at DESC; If the change was intended, do nothing. If not, correct the plan's dates in SparkyFitness."
+      - eval_time: 59m
+        alertname: PhaseTargetPastDayChanged
+        exp_alerts: *phase_target_alert
+      - eval_time: 59m
+        alertname: OneShotJobFailing
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PhaseTargetPastDayChanged
+        exp_alerts: []
+
+  - interval: 1m
+    name: exit 1 on the sparky ingest and exit 3 on another job - both are OneShotJobFailing
+    input_series:
+      - series: 'oneshot_job_last_exit_code{container="garmin-analytics-sparky-ingest",service="garmin-jobs"}'
+        values: '1x60'
+      - series: 'oneshot_job_last_exit_code{container="hopper-gmail",service="hopper-jobs"}'
+        values: '3x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: PhaseTargetPastDayChanged
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: OneShotJobFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              container: garmin-analytics-sparky-ingest
+              service: garmin-jobs
+            exp_annotations:
+              summary: "Scheduled job garmin-analytics-sparky-ingest exited 1"
+              description: "The last completed run of 'garmin-analytics-sparky-ingest' (garmin-jobs) exited non-zero. It will keep firing until a run succeeds."
+              runbook: "`docker logs garmin-analytics-sparky-ingest` for the failure, and ./logs/ofelia in the owning repo for the saved report."
+          - exp_labels:
+              severity: warning
+              container: hopper-gmail
+              service: hopper-jobs
+            exp_annotations:
+              summary: "Scheduled job hopper-gmail exited 3"
+              description: "The last completed run of 'hopper-gmail' (hopper-jobs) exited non-zero. It will keep firing until a run succeeds."
+              runbook: "`docker logs hopper-gmail` for the failure, and ./logs/ofelia in the owning repo for the saved report."
+
+  # ---------------------------------------------------------------------------
   # OneShotJobNeverRan
   #
   # Docker resets FinishedAt on recreation, so last_finish=0 is ambiguous on its own. The gate
