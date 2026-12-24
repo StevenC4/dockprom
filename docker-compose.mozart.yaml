@@ -310,3 +310,33 @@ services:
     labels:
       monitor_group: monitoring
       com.centurylinklabs.watchtower.enable: "false"
+
+  # The MCP portal, probed end to end through Cloudflare (PHX-32). See mcp-probe/README.md.
+  #
+  # The env file holds a Cloudflare Access service token. `required: false` because without it the
+  # probe says "not configured" (McpPortalProbeBlind), while a missing required file would stop every
+  # `make up` in this stack.
+  mcp-probe: &mcp-probe
+    container_name: mcp-probe
+    image: dockprom-mcp-probe
+    build:
+      context: ./mcp-probe
+    command: ["portal"]
+    restart: unless-stopped
+    env_file:
+      - path: ./env/mcp-probe.env
+        required: false
+    volumes:
+      - ./textfile_collector:/textfile_collector
+    labels:
+      monitor_group: monitoring
+      com.centurylinklabs.watchtower.enable: "false"
+
+  # The Nightly Nutrition Rollup, judged by the note it writes (PHX-33). Same image and credential as
+  # the probe, separate process, so nothing about nutrition can break the portal probe.
+  nutrition-rollup-check:
+    <<: *mcp-probe
+    container_name: nutrition-rollup-check
+    command: ["rollup"]
+    environment:
+      PROBE_INTERVAL: "1800"

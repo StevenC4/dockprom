@@ -29,7 +29,7 @@ HOSTNAME := $(HOST)
 TRAEFIK_HOSTNAME ?= $(HOST)
 export
 
-.PHONY: up down pull build status config host hosts test-alert-rules test-alert-ack
+.PHONY: up down pull build status config host hosts test-alert-rules test-alert-ack test-mcp-probe drill-mcp-probe drill-mcp-probe-clear
 
 # Non-secret identity only. Never add a variable that could come from the environment file.
 host:
@@ -108,3 +108,17 @@ test-alert-rules:
 test-alert-ack:
 	docker run --rm -v $(PWD)/alert-ack:/app -w /app python:3.13-slim \
 		sh -c "pip install -q --root-user-action=ignore pytest && python -m pytest -q"
+
+test-mcp-probe:
+	docker run --rm -v $(PWD)/mcp-probe:/app:ro -w /app python:3.13-slim \
+		sh -c "pip install -q --root-user-action=ignore pytest && python -m pytest -q -p no:cacheprovider"
+
+# Fires the real McpPortalProbeFailed and NutritionRollupMissed from a fake portal, under source="drill".
+MCP_DRILL = docker run --rm -v $(PWD)/mcp-probe:/app:ro -v $(PWD)/textfile_collector:/textfile_collector \
+	-w /app python:3.13-slim sh -c
+
+drill-mcp-probe:
+	$(MCP_DRILL) "pip install -q --root-user-action=ignore pytest && python drill.py"
+
+drill-mcp-probe-clear:
+	$(MCP_DRILL) "pip install -q --root-user-action=ignore pytest && python drill.py --clear; true"

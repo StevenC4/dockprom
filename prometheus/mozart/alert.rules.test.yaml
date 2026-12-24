@@ -1255,3 +1255,78 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, service: garmin-jobs, source: live}
             exp_annotations: *checkstale
+
+  # ---------------------------------------------------------------------------
+  # MCP portal probe (PHX-32) and nightly rollup (PHX-33). The gates are the point of both.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: portal probe - a WAN outage and a single failure stay silent, a real outage fires for its leg
+    input_series:
+      - series: 'mcp_portal_probe_configured{instance="m",service="mcp",source="live"}'
+        values: '1x200'
+      # 0-60m: the WAN is down and both legs fail. 60-100m: healthy. 100-105m: one failed round.
+      # 120m on: dalza fails for good.
+      - series: 'mcp_portal_probe_wan_up{instance="m",service="mcp",source="live"}'
+        values: '0x59 1x140'
+      - series: 'mcp_portal_probe_success{instance="m",service="mcp",source="live",leg="mozart"}'
+        values: '0x59 1x140'
+      - series: 'mcp_portal_probe_success{instance="m",service="mcp",source="live",leg="dalza"}'
+        values: '0x59 1x39 0x4 1x14 0x80'
+    alert_rule_test:
+      - {eval_time: 55m, alertname: McpPortalProbeFailed, exp_alerts: []}
+      - {eval_time: 104m, alertname: McpPortalProbeFailed, exp_alerts: []}
+      - {eval_time: 118m, alertname: McpPortalProbeFailed, exp_alerts: []}
+      - eval_time: 140m
+        alertname: McpPortalProbeFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, service: mcp, source: live, leg: dalza, instance: m}
+            exp_annotations:
+              summary: "The MCP portal cannot reach dalza (live)"
+              description: "A read-only tool call through https://mcp.stevenc4.com/mcp to a server on dalza has failed for over 10 minutes while the internet is up. If both legs are failing, suspect Cloudflare or the probe's service token; if only one is, suspect that host's tunnel or its MCP server."
+              runbook: "`docker logs --tail 20 mcp-probe` gives the reason. HTTP 302, 401 or 403: the Access service token expired or its policy changed. HTTP 502 or 530 on one leg: cloudflared or the MCP server on that host."
+      - {eval_time: 140m, alertname: McpPortalProbeBlind, exp_alerts: []}
+
+  - interval: 4m
+    name: portal probe without a credential - reported after a day, not at once
+    input_series:
+      - series: 'mcp_portal_probe_configured{instance="m",service="mcp",source="live"}'
+        values: '0x400'
+    alert_rule_test:
+      - {eval_time: 23h, alertname: McpPortalProbeBlind, exp_alerts: []}
+      - eval_time: 25h
+        alertname: McpPortalProbeBlind
+        exp_alerts:
+          - exp_labels: {severity: warning, service: mcp, source: live, instance: m}
+            exp_annotations:
+              summary: "The MCP portal probe is not probing"
+              description: "The probe has no credential or is not publishing, so a portal outage would go unnoticed. The rollup check uses the same credential and is blind too."
+              runbook: "`docker logs --tail 20 mcp-probe`. The credential is a Cloudflare Access service token; mcp-probe/README.md says how to create it and where it goes."
+
+  - interval: 1m
+    name: rollup - quiet until 3h after the day ended, fires, clears on repair
+    input_series:
+      - series: 'nutrition_rollup_check_last_success_timestamp_seconds{instance="m",service="nutrition-rollup",source="live"}'
+        values: '0+60x400'
+      - series: 'nutrition_rollup_oldest_missing_day_end_timestamp_seconds{instance="m",service="nutrition-rollup",source="live"}'
+        values: '0x240 stale'
+    alert_rule_test:
+      - {eval_time: 3h, alertname: NutritionRollupMissed, exp_alerts: []}
+      - eval_time: 3h15m
+        alertname: NutritionRollupMissed
+        exp_alerts:
+          - exp_labels: {severity: warning, service: nutrition-rollup, source: live, instance: m}
+            exp_annotations:
+              summary: "The nightly nutrition rollup has left a day unwritten (live)"
+              description: "At least one finished day of this week or last has no entry under Daily Results in the weekly note, more than 3 hours after it ended. The running tally is built from those entries, so it is short by those days."
+              runbook: "`docker logs --tail 5 nutrition-rollup-check` names the days. Check the 'Nightly Nutrition Rollup' task in Claude Cowork on dalza. Any food-logger session repairs every missing day (Step 0, Gap repair)."
+      - {eval_time: 4h10m, alertname: NutritionRollupMissed, exp_alerts: []}
+
+  - interval: 1m
+    name: rollup - a portal outage must not read as a missed rollup
+    input_series:
+      - series: 'nutrition_rollup_check_last_success_timestamp_seconds{instance="m",service="nutrition-rollup",source="live"}'
+        values: '0x400'
+      - series: 'nutrition_rollup_oldest_missing_day_end_timestamp_seconds{instance="m",service="nutrition-rollup",source="live"}'
+        values: '0x400'
+    alert_rule_test:
+      - {eval_time: 5h, alertname: NutritionRollupMissed, exp_alerts: []}
