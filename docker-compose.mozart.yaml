@@ -262,6 +262,10 @@ services:
         # ensure-containers has no budget there at all because it is `delete = true` and leaves
         # no container to inspect.
         garmin-jobs-scheduler|garmin-jobs
+        # Added 2026-12-23 (PHX-105). The other garmin ofelia: it starts garmin-analytics-ingest. The
+        # ingest job is in ONESHOT_TARGETS, but if this scheduler stopped, the only sign was that
+        # job going stale two hours later.
+        garmin-analytics-scheduler|garmin-jobs
         # Added 2026-09-24 with the activity pusher's own compose service. It is a WORKER, not a
         # scheduler -- it schedules nothing -- and it is here anyway because this list is consumed as
         # `DAEMONS=` and drives present / running / restart_count, none of which are scheduler-specific
