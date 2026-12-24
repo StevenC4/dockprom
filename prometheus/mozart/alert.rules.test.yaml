@@ -1151,3 +1151,107 @@ tests:
               summary: "The dalza backup repository has not been pruned in over 2 days"
               description: "The daily prune job on dalza (launchd live.carroll.mozart-prune, 05:30 local) is failing or not running. Backups still arrive; old snapshots are not removed and the repository is not checked."
               runbook: "On dalza: `tail -50 /Library/Logs/mozart-prune.log`, then `launchctl print system/live.carroll.mozart-prune`. See ~/src/mozart-backup/README.md."
+
+  # ---------------------------------------------------------------------------
+  # SparkyConnector* (PHX-31). Time starts at 0, so "frozen at 0" ages by a minute per step.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: connector healthy on a rest day - all four must stay silent
+    input_series:
+      - series: 'sparky_connector_check_last_success_timestamp_seconds{service="garmin-jobs",source="live"}'
+        values: '0+60x900'
+      - series: 'sparky_connector_last_activity_sync_timestamp_seconds{service="garmin-jobs",source="live"}'
+        values: '0+60x900'
+      - series: 'sparky_connector_missing_checkin_domains{service="garmin-jobs",source="live"}'
+        values: '0x900'
+    alert_rule_test:
+      - {eval_time: 14h, alertname: SparkyConnectorActivityMissing, exp_alerts: []}
+      - {eval_time: 14h, alertname: SparkyConnectorSyncStale, exp_alerts: []}
+      - {eval_time: 14h, alertname: SparkyConnectorDown, exp_alerts: []}
+      - {eval_time: 14h, alertname: SparkyConnectorCheckStale, exp_alerts: []}
+
+  - interval: 1m
+    name: an activity goes missing at t=0 and arrives at 13h - warning, then critical, then clear
+    input_series:
+      - series: 'sparky_connector_check_last_success_timestamp_seconds{service="garmin-jobs",source="live"}'
+        values: '0+60x900'
+      - series: 'sparky_connector_oldest_missing_activity_timestamp_seconds{service="garmin-jobs",source="live"}'
+        values: '0x780 stale'
+      - series: 'sparky_connector_missing_checkin_domains{service="garmin-jobs",source="live"}'
+        values: '0x900'
+    alert_rule_test:
+      - {eval_time: 3h, alertname: SparkyConnectorActivityMissing, exp_alerts: []}
+      - eval_time: 3h15m
+        alertname: SparkyConnectorActivityMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, service: garmin-jobs, source: live}
+            exp_annotations: &missing
+              summary: "A Garmin activity has not reached SparkyFitness in over 3 hours (live)"
+              description: "Garmin has had an activity for more than 3 hours that SparkyFitness does not. The connector syncs hourly, so it has missed at least two runs. Calorie figures can still look right, because the pusher writes those itself."
+              runbook: "`docker logs --since 6h sparkyfitness-garmin`, then a manual sync in SparkyFitness (Settings, Integrations, Garmin). `docker start -a garmin-sparky-connector-check` re-checks at once and names the missing ids."
+      - {eval_time: 3h15m, alertname: SparkyConnectorDown, exp_alerts: []}
+      - eval_time: 12h15m
+        alertname: SparkyConnectorDown
+        exp_alerts:
+          - exp_labels: {severity: critical, service: garmin-jobs, source: live}
+            exp_annotations: &down
+              summary: "SparkyFitness's Garmin connector is not delivering (live)"
+              description: "Either a Garmin activity has been missing from SparkyFitness for more than 12 hours, or both sleep and weight are missing. The connector re-reads only the last few days, so a longer outage leaves a permanent gap."
+              runbook: "`docker logs --since 24h sparkyfitness-garmin`; re-link Garmin in SparkyFitness (Settings, Integrations) if the login expired, then run a manual sync, which covers 7 days. `docker start -a garmin-sparky-connector-check` re-checks at once."
+      # The warning must still hold here: if it stopped, Alertmanager would send RESOLVED.
+      - eval_time: 12h15m
+        alertname: SparkyConnectorActivityMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, service: garmin-jobs, source: live}
+            exp_annotations: *missing
+      - {eval_time: 13h10m, alertname: SparkyConnectorActivityMissing, exp_alerts: []}
+      - {eval_time: 13h10m, alertname: SparkyConnectorDown, exp_alerts: []}
+
+  - interval: 1m
+    name: one missing domain is not an outage, two are
+    input_series:
+      - series: 'sparky_connector_missing_checkin_domains{service="garmin-jobs",source="live"}'
+        values: '1x60 2x60'
+    alert_rule_test:
+      - {eval_time: 1h, alertname: SparkyConnectorDown, exp_alerts: []}
+      - eval_time: 1h30m
+        alertname: SparkyConnectorDown
+        exp_alerts:
+          - exp_labels: {severity: critical, service: garmin-jobs, source: live}
+            exp_annotations: *down
+
+  - interval: 1m
+    name: connector silent on a rest day, and a check that stopped
+    input_series:
+      - series: 'sparky_connector_check_last_success_timestamp_seconds{service="garmin-jobs",source="live"}'
+        values: '0x500'
+      - series: 'sparky_connector_last_activity_sync_timestamp_seconds{service="garmin-jobs",source="live"}'
+        values: '0x500'
+    alert_rule_test:
+      - {eval_time: 6h, alertname: SparkyConnectorSyncStale, exp_alerts: []}
+      - eval_time: 6h15m
+        alertname: SparkyConnectorSyncStale
+        exp_alerts:
+          - exp_labels: {severity: warning, service: garmin-jobs, source: live}
+            exp_annotations:
+              summary: "SparkyFitness's Garmin connector has written nothing in over 6 hours (live)"
+              description: "The connector normally rewrites recent activity and sleep rows every hour, and has not for more than 6 hours. Nothing is known to be missing yet."
+              runbook: "`docker logs --since 8h sparkyfitness-garmin`. An expired Garmin login needs the integration re-linked in SparkyFitness (Settings, Integrations, Garmin)."
+      - eval_time: 2h15m
+        alertname: SparkyConnectorCheckStale
+        exp_alerts:
+          - exp_labels: {severity: warning, service: garmin-jobs, source: live}
+            exp_annotations: &checkstale
+              summary: "The SparkyFitness connector check has not completed in over 2 hours (live)"
+              description: "garmin-sparky-connector-check runs twice an hour and has not finished cleanly, so a dead connector would go unnoticed."
+              runbook: "`docker logs garmin-sparky-connector-check`; it needs both the garmin-analytics database and SparkyFitness to answer. `docker start -a garmin-sparky-connector-check` retries."
+
+  - interval: 1m
+    name: the check never published anything - absent() must fire
+    input_series: []
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SparkyConnectorCheckStale
+        exp_alerts:
+          - exp_labels: {severity: warning, service: garmin-jobs, source: live}
+            exp_annotations: *checkstale

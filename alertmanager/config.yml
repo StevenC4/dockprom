@@ -340,6 +340,13 @@ inhibit_rules:
       - alertname="GarminDeviceSyncStale"
     equal: ['hostname']
 
+  # Same shape for the SparkyFitness connector (PHX-31). `source` keeps a drill from muting a live alert.
+  - source_matchers:
+      - alertname="SparkyConnectorDown"
+    target_matchers:
+      - alertname=~"SparkyConnector(ActivityMissing|SyncStale)"
+    equal: ['hostname', 'source']
+
   # The nh22 scheduler also explains stale nh22 extractor signals.
   #
   # This one crosses services — the source is service="nh22-jobs" and the

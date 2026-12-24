@@ -233,6 +233,8 @@ services:
         garmin-workout-progression|28800|garmin-jobs
         garmin-running-shoe-rotation|28800|garmin-jobs
         garmin-treadmill-calorie-correction|28800|garmin-jobs
+        # Twice an hour, round the clock (PHX-31).
+        garmin-sparky-connector-check|7200|garmin-jobs
         garmin-fitness-report-weekly|777600|garmin-jobs
         garmin-fitness-report-monthly|3024000|garmin-jobs
         hopper-gmail|3600|hopper-jobs
